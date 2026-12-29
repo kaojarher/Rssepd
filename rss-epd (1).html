@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>4.2 吋墨水屏工作台</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<style>
+:root{--bg:#d8dad5;--paper:#f3f4ef;--ink:#181a18;--red:#a3241d;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#1e201e;--paper:#2a2d2a;--ink:#e8eae4;--red:#ff7a6e;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;padding:12px;background:var(--bg);color:var(--ink);font-family:"Noto Serif TC","Songti TC",serif}
+header,main{max-width:960px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
+h1{font-size:1.15rem;margin:0}
+main{display:grid;gap:12px;align-items:start}
+@media(min-width:760px){main{grid-template-columns:3fr 2fr}}
+section{background:var(--paper);border:1px solid;padding:12px}
+canvas{display:block;width:100%;border:14px solid #111;background:#fff}
+button,select,input,textarea{font:inherit;color:inherit;background:transparent;border:1px solid;border-radius:2px;padding:8px 10px;max-width:100%}
+button{cursor:pointer}button:disabled{opacity:.4}
+input:not([type=checkbox]),textarea{width:100%;margin:6px 0}
+#pg{width:6em!important}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+#send{background:var(--red);border-color:var(--red);color:var(--paper);flex:1}
+#tabs{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-bottom:8px}
+#tabs button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+#st{margin:8px 0 0}
+#rbox{position:fixed;inset:0;z-index:9;background:var(--bg);display:flex;flex-direction:column}
+#rbox .row{margin:0;padding:8px}#rframe{flex:1;border:0;width:100%}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+</head>
+<body>
+<header><h1>墨水屏相框</h1><button id="ropen">新聞／書籍閱讀器</button></header>
+<main>
+<section>
+<canvas id="c" width="400" height="300"></canvas>
+<div class="row"><button id="conn">連接藍牙裝置</button><button id="send" disabled>傳送到螢幕</button><button id="cal" disabled>切回內建日曆</button></div>
+<p id="st" role="status">尚未連接</p>
+</section>
+<section>
+<div id="tabs"></div>
+<select id="type" hidden>
+<option value="rss">RSS 新聞</option><option value="todo">待辦清單</option><option value="count">倒數日</option><option value="card">名片</option><option value="wifi">Wi-Fi QR</option>
+<option value="qr">網址 QR</option><option value="photo">相片拼貼</option><option value="book">電子書</option><option value="wx">天氣預報</option>
+</select>
+<input id="title" placeholder="標題（Wi-Fi 請填網路名稱）">
+<textarea id="body" rows="5" placeholder="內容（待辦每行一項；倒數日填 2027-02-06；Wi-Fi 填密碼）"></textarea>
+<input type="file" id="img" accept="image/*" multiple>
+<div id="wxbox" hidden>
+<select id="city" aria-label="城市"></select> <button id="get">更新天氣</button>
+<p><small>天氣資料：<a href="https://open-meteo.com/">Open-Meteo.com</a></small></p>
+</div>
+<div id="rssbox" hidden>
+<select id="src" aria-label="新聞來源"></select>
+<div class="row"><button id="fetch">讀取新聞</button><button id="addsrc">新增來源</button></div>
+<select id="art" aria-label="文章" style="width:100%;margin-top:8px"></select>
+<p><label>讀不到時，匯入 RSS 檔 <input type="file" id="xml" accept=".xml,.rss"></label></p>
+</div>
+<div id="bk" hidden>
+<label id="filebox">開啟書本 <input type="file" id="file" accept=".txt,.epub"></label>
+<div class="row"><button id="pp">上一頁</button><button id="np">下一頁</button></div>
+<p>第 <input type="number" id="pg" min="1" value="1"> <span id="tot">頁</span></p>
+<label><input type="checkbox" id="auto"> 翻頁後自動傳送</label>
+</div>
+</section>
+</main>
+<div id="rbox" hidden>
+<div class="row"><button id="rclose">✕ 回到相框</button><button id="take">目前內容帶到相框</button></div>
+<iframe id="rframe" title="新聞與書籍閱讀器"></iframe>
+</div>
+<script>
+const $=id=>document.getElementById(id),c=$('c'),x=c.getContext('2d',{willReadFrequently:true});
+const UUID=n=>`6275000${n}-d828-918d-fb46-b6c11c675aec`;
+let photos=[],ch=null,mtu=20,rle=false,busy=false;
+
+function text(s,px,y,color='#000',align='center'){
+  x.fillStyle=color;x.textAlign=align;x.textBaseline='middle';
+  x.font=`bold ${px}px sans-serif`;
+  x.fillText(s,align=='center'?200:24,y,360);
+}
+function qr(s,y,size){
+  qrcode.stringToBytes=qrcode.stringToBytesFuncs['UTF-8'];
+  const q=qrcode(0,'M');q.addData(s);q.make();
+  const n=q.getModuleCount(),m=Math.floor(size/n),left=200-n*m/2;
+  x.fillStyle='#000';
+  for(let r=0;r<n;r++)for(let i=0;i<n;i++)if(q.isDark(r,i))x.fillRect(left+i*m,y+r*m,m,m);
+}
+function draw(){
+  for(const t of $('tabs').children)t.setAttribute('aria-pressed',t.value==$('type').value);
+  const type=$('type').value,t=$('title').value,b=$('body').value;
+  x.fillStyle='#fff';x.fillRect(0,0,400,300);
+  $('bk').hidden=type!='book'&&type!='rss';
+  $('rssbox').hidden=type!='rss';
+  $('filebox').hidden=type!='book';
+  if((type=='book'||type=='rss')&&type!=mode)use(type);
+  $('wxbox').hidden=type!='wx';
+  for(const id of['title','body','img'])$(id).hidden=['book','wx','rss'].includes(type);
+  try{
+    if(type=='book'||type=='rss'){drawPage();return quantize()}
+    if(type=='wx'){drawWeather();return quantize()}
+    if(type=='photo'){
+      if(!photos.length)return text('請選擇 1～4 張相片',24,150);
+      const cells={1:[[0,0,400,300]],2:[[0,0,200,300],[200,0,200,300]],3:[[0,0,266,300],[266,0,134,150],[266,150,134,150]],4:[[0,0,200,150],[200,0,200,150],[0,150,200,150],[200,150,200,150]]}[photos.length];
+      cells.forEach(([px,py,w,h],i)=>{
+        const im=photos[i],k=Math.max(w/im.width,h/im.height),sw=w/k,sh=h/k;
+        x.drawImage(im,(im.width-sw)/2,(im.height-sh)/2,sw,sh,px,py,w,h);
+      });
+      dither();
+      x.fillStyle='#fff';
+      if(cells.length>1)cells.forEach(([px,py,w,h])=>{x.fillRect(px?px-2:0,py,px?4:0,h);x.fillRect(px,py?py-2:0,w,py?4:0)});
+      return;
+    }
+    if(type=='todo'){
+      x.fillStyle='#f00';x.fillRect(0,0,400,56);
+      text(t||'待辦清單',30,29,'#fff');
+      b.split('\n').filter(Boolean).slice(0,7).forEach((s,i)=>text('□ '+s,24,80+i*32,'#000','left'));
+    }else if(type=='count'){
+      const d=new Date(b.trim()+'T00:00'),now=new Date();now.setHours(0,0,0,0);
+      if(isNaN(d))return text('請輸入日期 YYYY-MM-DD',22,150);
+      const n=Math.round((d-now)/864e5);
+      text((t||'目標日')+(n<0?' 已過':' 還有'),30,60);
+      text(Math.abs(n),130,160,'#f00');text('天',30,255);
+    }else if(type=='card'){
+      text(t||'姓名',56,100,'#f00');
+      b.split('\n').slice(0,4).forEach((s,i)=>text(s,24,170+i*32));
+    }else{
+      const esc=s=>s.replace(/([\\;,:"])/g,'\\$1');
+      const data=type=='wifi'?`WIFI:T:${b?'WPA':'nopass'};S:${esc(t)};P:${esc(b)};;`:b;
+      if(type=='wifi'?!t:!b)return text('請輸入內容',24,150);
+      text(type=='wifi'?'掃描連上 Wi-Fi':t||'掃描 QR Code',26,28,'#f00');
+      qr(data,54,230);
+    }
+    quantize();
+  }catch(e){x.fillStyle='#fff';x.fillRect(0,0,400,300);text('內容過長，請縮短',24,150)}
+}
+const PAL=[[0,0,0],[255,255,255],[255,0,0]];
+const near=(r,g,b)=>PAL.reduce((a,p)=>{const d=(r-p[0])**2+(g-p[1])**2+(b-p[2])**2;return d<a[0]?[d,p]:a},[1e9])[1];
+function convert(spread){
+  const im=x.getImageData(0,0,400,300),d=im.data;
+  for(let i=0;i<d.length;i+=4){
+    const p=near(d[i],d[i+1],d[i+2]);
+    for(let k=0;k<3;k++){
+      if(spread){
+        const err=(d[i+k]-p[k])/16,col=(i/4)%400;
+        if(col<399)d[i+4+k]+=err*7;
+        if(i+1600<d.length){if(col)d[i+1596+k]+=err*3;d[i+1600+k]+=err*5;if(col<399)d[i+1604+k]+=err}
+      }
+      d[i+k]=p[k];
+    }
+  }
+  x.putImageData(im,0,0);
+}
+const quantize=()=>convert(false),dither=()=>convert(true);
+
+function planes(){
+  const d=x.getImageData(0,0,400,300).data,bw=new Uint8Array(15000),red=new Uint8Array(15000).fill(255);
+  for(let p=0;p<120000;p++){
+    const r=d[p*4],g=d[p*4+1],bit=128>>(p%8),i=p>>3;
+    if(g>128)bw[i]|=bit;
+    else if(r>128){red[i]&=~bit;bw[i]|=bit}
+  }
+  return[bw,red];
+}
+const write=a=>ch.writeValueWithResponse(Uint8Array.from(a));
+function pack(d,max){
+  const out=[];let cur=[],i=0;
+  const run=k=>{let n=1;while(n<130&&k+n<d.length&&d[k+n]==d[k])n++;return n};
+  while(i<d.length){
+    let n=run(i),code;
+    if(n>=3){code=[128|(n-3),d[i]];i+=n}
+    else{
+      const from=i;
+      while(i<d.length&&i-from<Math.min(max-1,128)&&run(i)<3)i++;
+      code=[i-from-1,...d.slice(from,i)];
+    }
+    if(cur.length+code.length>max){out.push(cur);cur=[]}
+    cur.push(...code);
+  }
+  if(cur.length)out.push(cur);
+  return out;
+}
+async function plane(data,isRed){
+  const size=mtu-2;
+  let chunks=[];
+  for(let o=0;o<data.length;o+=size)chunks.push([...data.slice(o,o+size)]);
+  let used=false;
+  if(rle){
+    const z=pack(data,size);
+    if(z.reduce((n,a)=>n+a.length,0)<data.length){chunks=z;used=true}
+  }
+  for(let i=0;i<chunks.length;i++){
+    const head=rle?(isRed?1:0)|(i?0:2)|(used?4:0):(isRed?0:15)|(i?240:0);
+    await write([0x30,head,...chunks[i]]);
+    $('st').textContent=`傳送${isRed?'紅色':'黑白'}層 ${Math.round((i+1)/chunks.length*100)}%`;
+  }
+}
+async function job(fn,done){
+  if(busy)return;busy=true;
+  try{await fn();$('st').textContent=done}
+  catch(e){$('st').textContent='失敗：'+e.message}
+  busy=false;
+}
+$('conn').onclick=()=>job(async()=>{
+  if(!navigator.bluetooth)throw Error('此瀏覽器不支援 Web Bluetooth，請用 Chrome 或 Edge');
+  const dev=await navigator.bluetooth.requestDevice({filters:[{services:[UUID(1)]}]});
+  dev.addEventListener('gattserverdisconnected',()=>{$('send').disabled=$('cal').disabled=true;$('st').textContent='已斷線，請重新連接'});
+  const sv=await(await dev.gatt.connect()).getPrimaryService(UUID(1));
+  let v;
+  try{v=await(await sv.getCharacteristic(UUID(3))).readValue()}catch(e){}
+  if(!v||(v.byteLength==1&&v.getUint8(0)<0x16)){dev.gatt.disconnect();throw Error('韌體版本較舊，請改用原專案的 v1.5 網頁')}
+  ch=await sv.getCharacteristic(UUID(2));
+  mtu=20;rle=false;
+  ch.addEventListener('characteristicvaluechanged',e=>{
+    const s=new TextDecoder().decode(e.target.value);
+    if(s.startsWith('mtu=')){mtu=parseInt(s.slice(4))||20;rle=s.includes('rle=1')}
+  });
+  await ch.startNotifications();
+  await write([0x01]);
+  await new Promise(r=>setTimeout(r,800));
+  $('send').disabled=$('cal').disabled=false;
+},'已連接');
+const send=()=>job(async()=>{
+  const[bw,red]=planes();
+  await write([0x01]);
+  await plane(bw,false);await plane(red,true);
+  await write([0x05]);
+},'傳送完成，請等螢幕停止閃爍');
+$('send').onclick=send;
+$('cal').onclick=()=>job(async()=>{
+  const t=Math.floor(Date.now()/1000);
+  await write([0x20,t>>>24,(t>>>16)&255,(t>>>8)&255,t&255,(-new Date().getTimezoneOffset()/60)&255,1]);
+},'已同步時間並切回日曆');
+$('img').onchange=async e=>{
+  const files=[...e.target.files];
+  if(!files.length)return;
+  try{
+    photos=await Promise.all(files.slice(0,4).map(f=>createImageBitmap(f)));
+    $('type').value='photo';draw();
+    $('st').textContent=files.length>4?'只使用前 4 張相片':`已排版 ${photos.length} 張相片`;
+  }catch(err){$('st').textContent='無法讀取圖片，請改用 JPG 或 PNG'}
+};
+for(const id of['type','title','body'])$(id).oninput=draw;
+let pages=[],page=0,key='',mode='book';
+const shelf={};
+function use(m){
+  shelf[mode]={pages,page,key};mode=m;
+  ({pages=[],page=0,key=''}=shelf[m]||{});
+  $('pg').value=page+1;$('tot').textContent=pages.length?`頁，共 ${pages.length} 頁`:'頁';
+}
+function paginate(t){
+  x.font='20px sans-serif';
+  const cache={},wd=ch=>cache[ch]??=x.measureText(ch).width;
+  const lines=[];
+  for(const para of t.replace(/\r/g,'').split('\n')){
+    if(!para.trim())continue;
+    let line='',w=0;
+    for(const tok of para.match(/[A-Za-z0-9'’.,!?;:-]+|./gu)){
+      const units=[...tok].reduce((n,c)=>n+wd(c),0)>368?[...tok]:[tok];
+      for(const u of units){
+        const uw=[...u].reduce((n,c)=>n+wd(c),0);
+        if(w+uw>368&&line){lines.push(line);line='';w=0}
+        line+=u;w+=uw;
+      }
+    }
+    lines.push(line);
+  }
+  const out=[];
+  for(let i=0;i<lines.length;i+=9)out.push(lines.slice(i,i+9));
+  return out;
+}
+function drawPage(){
+  if(!pages.length)return text(mode=='rss'?'請按「讀取新聞」':'請開啟 TXT 或 EPUB',24,150);
+  x.fillStyle='#000';x.font='20px sans-serif';x.textAlign='left';x.textBaseline='top';
+  pages[page].forEach((l,i)=>x.fillText(l,16,12+i*29));
+  x.textAlign='center';x.font='14px sans-serif';
+  x.fillText(`${page+1} / ${pages.length}`,200,280);
+}
+function go(n){
+  if(!pages.length||busy)return;
+  page=Math.max(0,Math.min(n||0,pages.length-1));
+  $('pg').value=page+1;draw();
+  try{localStorage.setItem(key,page)}catch(e){}
+  if($('auto').checked&&!$('send').disabled)send();
+}
+async function readBook(f){
+  if(!/\.epub$/i.test(f.name)){
+    const buf=await f.arrayBuffer();
+    try{return new TextDecoder('utf-8',{fatal:true}).decode(buf)}
+    catch(e){return new TextDecoder('big5').decode(buf)}
+  }
+  const zip=await JSZip.loadAsync(f);
+  const xml=async(path,type='application/xml')=>new DOMParser().parseFromString(await zip.file(path).async('string'),type);
+  const opf=(await xml('META-INF/container.xml')).querySelector('rootfile').getAttribute('full-path');
+  const doc=await xml(opf),items={};
+  let out='';
+  doc.querySelectorAll('manifest > item').forEach(i=>items[i.getAttribute('id')]=i.getAttribute('href'));
+  for(const ref of doc.querySelectorAll('spine > itemref')){
+    const path=decodeURIComponent(new URL(items[ref.getAttribute('idref')],'http://x/'+opf).pathname.slice(1));
+    const h=await xml(path,'text/html');
+    h.querySelectorAll('script,style').forEach(e=>e.remove());
+    h.querySelectorAll('p,div,h1,h2,h3,li,br').forEach(e=>e.after('\n'));
+    out+=h.body.textContent+'\n';
+  }
+  return out;
+}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+    const list=paginate(await readBook(f));
+    if(!list.length)throw 0;
+    pages=list;key='epd-book:'+f.name+f.size;
+    let n=0;try{n=+localStorage.getItem(key)||0}catch(e){}
+    $('tot').textContent=`頁，共 ${pages.length} 頁`;
+    go(n);
+  }catch(err){$('st').textContent='無法讀取此書，請改用未加密的 TXT 或 EPUB'}
+};
+$('pp').onclick=()=>go(page-1);
+$('np').onclick=()=>go(page+1);
+$('pg').onchange=e=>go(e.target.value-1);
+const CITY={臺南:[22.99,120.21],高雄:[22.63,120.30],臺中:[24.15,120.67],臺北:[25.04,121.56],新北:[25.01,121.46],桃園:[24.99,121.30],新竹:[24.80,120.97],嘉義:[23.48,120.45],屏東:[22.67,120.49],宜蘭:[24.75,121.75],花蓮:[23.99,121.60],臺東:[22.76,121.14]};
+$('city').replaceChildren(...Object.keys(CITY).map(n=>new Option(n)));
+let wx=null;
+const sky=c=>c==0?'晴':c<=2?'多雲時晴':c==3?'陰':c<=48?'霧':c<=57?'毛毛雨':c<=67?'雨':c<=77?'雪':c<=82?'陣雨':c<=86?'陣雪':'雷雨';
+function drawWeather(){
+  if(!wx)return text('請按「更新天氣」',24,150);
+  const d=wx.data.daily,at=(s,px,cx,y,color='#000')=>{x.fillStyle=color;x.font=`bold ${px}px sans-serif`;x.textAlign='center';x.textBaseline='middle';x.fillText(s,cx,y,128)};
+  x.fillStyle='#f00';x.fillRect(0,0,400,48);
+  text(`${wx.city}天氣　${d.time[0].slice(5).replace('-','/')}`,26,25,'#fff');
+  text(sky(d.weather_code[0]),44,90);
+  text(`${Math.round(d.temperature_2m_min[0])}～${Math.round(d.temperature_2m_max[0])}°C`,46,145,'#f00');
+  text(`降雨機率 ${d.precipitation_probability_max[0]??'--'}%`,24,188);
+  x.fillStyle='#000';x.fillRect(12,208,376,2);
+  for(let i=1;i<4;i++){
+    const cx=i*133-66;
+    at(d.time[i].slice(5).replace('-','/'),18,cx,227);
+    at(sky(d.weather_code[i]),20,cx,251);
+    at(`${Math.round(d.temperature_2m_min[i])}～${Math.round(d.temperature_2m_max[i])}°`,18,cx,275);
+  }
+  x.font='12px sans-serif';x.textAlign='right';x.fillStyle='#000';x.fillText(`${wx.at} 更新`,394,293);
+}
+$('get').onclick=async()=>{
+  const city=$('city').value,[lat,lon]=CITY[city];
+  $('st').textContent='讀取天氣中';
+  try{
+    const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FTaipei&forecast_days=4`);
+    if(!r.ok)throw Error(r.status);
+    wx={city,data:await r.json(),at:new Date().toTimeString().slice(0,5)};
+    draw();$('st').textContent='天氣已更新，確認預覽後按傳送';
+  }catch(e){$('st').textContent='天氣讀取失敗，請確認網路後重試'}
+};
+$('city').onchange=()=>{wx=null;draw()};
+$('tabs').replaceChildren(...[...$('type').options].map(o=>{
+  const t=document.createElement('button');
+  t.textContent=o.text;t.value=o.value;
+  t.onclick=()=>{$('type').value=o.value;draw()};
+  return t;
+}));
+$('ropen').onclick=()=>{
+  $('rbox').hidden=false;document.body.style.overflow='hidden';
+  if(!$('rframe').srcdoc)$('rframe').srcdoc="<!doctype html>\n<html lang=\"zh-Hant\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n<title>X4 風格 RSS 閱讀器<\/title>\n<script>\n// iOS 12（iPhone 6）相容補丁\nwindow.onerror = function(m){ var e = document.getElementById(\"status\"); if (e) e.textContent = \"程式錯誤：\" + m; };\nif (window.AbortSignal && !AbortSignal.timeout) AbortSignal.timeout = function(ms){ var c = new AbortController(); setTimeout(function(){ c.abort(); }, ms); return c.signal; };\nif (!Element.prototype.replaceChildren) Element.prototype.replaceChildren = function(){ this.textContent = \"\"; this.append.apply(this, arguments); };\nif (!Blob.prototype.text) Blob.prototype.text = function(){ var b = this; return new Promise(function(ok, no){ var r = new FileReader(); r.onload = function(){ ok(r.result); }; r.onerror = no; r.readAsText(b); }); };\n<\/script>\n<script src=\"https://cdn.jsdelivr.net/npm/dompurify@3.4.18/dist/purify.min.js\"><\/script>\n<script src=\"https://cdn.jsdelivr.net/npm/rss-parser@3.13.0/dist/rss-parser.min.js\"><\/script>\n<script src=\"https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js\"><\/script>\n<script src=\"https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/legacy/build/pdf.min.js\"><\/script>\n<style>\n:root{--bg:#e9e9e4;--ink:#111;--fs:18px}\nbody.inv{--bg:#111;--ink:#ddd}\n*{box-sizing:border-box}\nhtml,body{height:100%;margin:0}\nbody{display:flex;justify-content:center;align-items:center;background:#555;font-family:\"Noto Serif TC\",\"Songti TC\",serif}\n#dev{width:min(100vw,480px);height:min(100%,800px);display:flex;flex-direction:column;background:var(--bg);color:var(--ink);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}\nheader,#info,nav,#menu{display:flex;gap:6px;padding:6px 10px;align-items:center}\nheader{border-bottom:2px solid}\n#menu{flex-wrap:wrap;border-bottom:1px solid}\n#menu[hidden]{display:none}\n#menu{max-height:40%;overflow:auto}\n#menu input[type=search]{flex:1;min-width:120px;font-size:16px;padding:5px}\nbutton,select,.btn{font:15px system-ui,sans-serif;background:var(--bg);color:var(--ink);border:1px solid;border-radius:3px;padding:6px 8px;cursor:pointer}\nheader select{flex:1;min-width:0}\n#view{flex:1;overflow:hidden;margin:10px 18px;min-height:0}\n#flow{height:100%;column-gap:36px;column-fill:auto;font-family:var(--ff,inherit);font-size:var(--fs);line-height:var(--lh,1.7);overflow-wrap:anywhere}\n#flow h2{font-size:1.2em;line-height:1.4;margin:0 0 .5em}\n#flow img{display:block;max-width:100%;max-height:45vh;margin:8px auto;filter:grayscale(1) contrast(1.15);break-inside:avoid}\n#flow a{color:inherit}\n.row{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid;border-radius:0;padding:8px 4px;font:inherit;line-height:1.45;break-inside:avoid}\n.row span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.row small{font-size:.7em}\n.row.sel{background:var(--ink);color:var(--bg)}\n#info{justify-content:space-between;font:12px system-ui}\nnav{display:grid;grid-template-columns:repeat(4,1fr);border-top:2px solid}\nnav button{padding:12px 0}\n@supports not (inset:0){header>*,#menu>*,#info>*{margin:3px}}\n#view{cursor:pointer}\n#flow canvas{display:block;margin:auto;filter:grayscale(1)}\n#dev.full>header,#dev.full>#menu,#dev.full>#info,#dev.full>nav{display:none}\n#flow.list{display:grid;align-content:start;column-gap:24px}\n#flow.list>p{grid-column:1/-1}\n@media (min-width:700px){\n  #dev{width:100%;height:100%}\n  #view{margin:16px 4vw}\n  header select{flex:0 1 320px}\n  header{justify-content:flex-end}\n  header select{margin-right:auto}\n}\n[hidden]{display:none!important}\n#where{border:2px solid;padding:2px 8px;font:700 14px system-ui;white-space:nowrap}\n.row.floor{font-size:1.15em;padding:16px 8px}\n.row.floor small{display:block;margin-top:4px}\n<\/style>\n<\/head>\n<body>\n<div id=\"dev\">\n<header><button id=\"floors\">樓層<\/button><b id=\"where\"><\/b><select id=\"feed\" aria-label=\"報架\"><\/select><input type=\"file\" id=\"book\" accept=\".epub,.txt,.pdf,.pptx,application/epub+zip,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation\" style=\"position:absolute;opacity:0;width:0;height:0\"><button id=\"toggle\">選單<\/button><small style=\"font:11px system-ui\">v12-21E<\/small><\/header>\n<div id=\"menu\" hidden>\n <select id=\"lang\" aria-label=\"語言\"><option value=\"zh-TW\">繁中<\/option><option value=\"zh-CN\">简中<\/option><option value=\"en\">English<\/option><option value=\"ja\">日本語<\/option><option value=\"ko\">한국어<\/option><\/select>\n <input type=\"search\" id=\"q\" placeholder=\"搜尋全文\" aria-label=\"搜尋全文\">\n <select id=\"mode\" aria-label=\"篩選\"><option value=\"all\">全部<\/option><option value=\"unread\">未讀<\/option><\/select>\n <button id=\"allread\">全部已讀<\/button><button id=\"lh\">行距<\/button>\n <select id=\"enc\" aria-label=\"文字檔編碼\"><option value=\"auto\">編碼：自動<\/option><option value=\"utf-8\">UTF-8<\/option><option value=\"big5\">Big5 繁中<\/option><option value=\"gb18030\">GBK 簡中<\/option><option value=\"shift_jis\">Shift-JIS 日文<\/option><option value=\"euc-kr\">EUC-KR 韓文<\/option><option value=\"utf-16le\">UTF-16<\/option><\/select>\n <select id=\"font\" aria-label=\"字體\"><option value=\"serif\">明體<\/option><option value=\"sans\">黑體<\/option><option value=\"kai\">楷體<\/option><option value=\"round\">圓體<\/option><option value=\"mono\">等寬<\/option><\/select>\n <button id=\"up\">來源前移<\/button><button id=\"del\">刪除來源<\/button><button id=\"opmlout\">匯出 OPML<\/button>\n <label class=\"btn\">匯入 OPML<input type=\"file\" id=\"opmlin\" accept=\".opml,.xml\" hidden><\/label>\n <button id=\"epub\">匯出 EPUB<\/button>\n <button id=\"small\">A−<\/button><button id=\"big\">A+<\/button><button id=\"inv\">黑白反轉<\/button>\n <button id=\"shelfdel\" hidden>下架這本書<\/button><button id=\"reload\">重新整理<\/button><button id=\"add\">新增來源<\/button><button id=\"star\">收藏/取消<\/button><button id=\"txt\">匯出 TXT<\/button>\n <label class=\"btn\">匯入 XML<input type=\"file\" id=\"file\" accept=\".xml,.rss\" hidden><\/label>\n<\/div>\n<div id=\"view\"><div id=\"flow\"><\/div><\/div>\n<div id=\"info\"><span id=\"status\" role=\"status\"><\/span><span id=\"pos\"><\/span><\/div>\n<nav><button id=\"back\">返回<\/button><button id=\"ok\">確認<\/button><button id=\"prev\">◀ 上<\/button><button id=\"next\">下 ▶<\/button><\/nav>\n<\/div>\n<script>\nconst $ = (id) => document.getElementById(id);\nconst load_ = (k, d) => {\n  var _a;\n  try {\n    return (_a = JSON.parse(localStorage.getItem(k))) != null ? _a : d;\n  } catch {\n    return d;\n  }\n};\nconst save = (k, v) => {\n  try {\n    localStorage.setItem(k, JSON.stringify(v));\n  } catch {\n  }\n};\nconst feeds = load_(\"feeds\", [\n  { name: \"Trump’s Truth\", url: \"https://www.trumpstruth.org/feed\", lang: \"en\" },\n  { name: \"苦勞網\", url: \"https://www.coolloud.org.tw/rss.xml\", lang: \"zh-TW\" }\n]);\nconst read = new Set(load_(\"read\", [])), stars = load_(\"stars\", {}), tr = load_(\"tr\", {});\nconst nav_ = navigator.language.toLowerCase();\nlet lang = load_(\"lang\", nav_.startsWith(\"zh\") ? /cn|sg|hans/.test(nav_) ? \"zh-CN\" : \"zh-TW\" : [\"ja\", \"ko\"].find((x) => nav_.startsWith(x)) || \"en\");\nlet fs = load_(\"fs\", 18), items = [], sel = 0, open = null, page = 0, original = false, loaded = 0, seq = 0;\nconst pos = load_(\"pos\", {});\nlet lh = load_(\"lh\", 1.7), resume = 0, vis = [];\nconst filter = () => {\n  const m = $(\"mode\").value, q = $(\"q\").value.trim().toLowerCase();\n  let src;\n  if (place === \"lobby\") return lobbyRows();\n  if ((place === \"lit\" || place === \"docs\") && !inBook) return shelfRows();\n  src = place === \"desk\" ? Object.values(stars) : inBook ? book : items;\n  return src.filter(i => (m !== \"unread\" || !read.has(i.id)) && (!q || (i.title + \" \" + i.text).toLowerCase().includes(q)));\n};\nconst restore = () => {\n  if (open && resume) page = Math.round(resume * pages());\n};\nconst cur = () => feeds[$(\"feed\").value] || feeds[0];\nconst status = (s) => $(\"status\").textContent = s;\nconst h = (tag, text) => {\n  const n = document.createElement(tag);\n  if (text != null) n.textContent = text;\n  return n;\n};\nasync function get(url) {\n  const r = await fetch(url, { signal: AbortSignal.timeout(12e3) });\n  if (!r.ok) throw new Error(\"HTTP \" + r.status);\n  return r.text();\n}\nconst rss = new RSSParser({ customFields: { item: [[\"media:content\", \"media\", { keepArray: true }], [\"media:thumbnail\", \"thumbs\", { keepArray: true }]] } });\nasync function parse(xml) {\n  const feed = await rss.parseString(xml);\n  return feed.items.map((it) => {\n    const link = it.link || \"\", raw = new DOMParser().parseFromString(it[\"content:encoded\"] || it.content || it.summary || \"\", \"text/html\");\n    const box = h(\"div\");\n    box.innerHTML = DOMPurify.sanitize(\n      (raw.querySelector(\".field-name-body\") || raw.body).innerHTML,\n      { FORBID_TAGS: [\"style\", \"form\"], FORBID_ATTR: [\"style\", \"class\", \"id\", \"width\", \"height\", \"srcset\"] }\n    );\n    box.querySelectorAll(\"a[href],img[src]\").forEach((e) => {\n      const a = e.tagName === \"IMG\" ? \"src\" : \"href\";\n      try {\n        e.setAttribute(a, new URL(e.getAttribute(a), link).href);\n      } catch {\n      }\n      if (a === \"href\") {\n        e.target = \"_blank\";\n        e.rel = \"noopener\";\n      }\n    });\n    [...it.thumbs || [], ...(it.media || []).flatMap((m) => m[\"media:thumbnail\"] || [])].forEach((m) => {\n      var _a;\n      if (!/^https?:/.test((_a = m.$) == null ? void 0 : _a.url)) return;\n      const i = h(\"img\");\n      i.src = m.$.url;\n      box.append(i);\n    });\n    if (cur().titleOnly) box.textContent = \"資料來源：中央氣象署。詳細內容請點「來源頁面」。\";\n    const c = box.cloneNode(true);\n    c.querySelectorAll(\"br,p,li,h2,h3,blockquote\").forEach((e) => e.after(\"\\n\"));\n    return {\n      id: it.guid || it.id || link,\n      link,\n      title: (it.title || \"（無標題）\").replace(/\\s+/g, \" \"),\n      date: it.pubDate ? new Date(it.pubDate).toLocaleString() : \"\",\n      html: box.innerHTML,\n      text: c.textContent.replace(/\\n\\s*\\n+/g, \"\\n\").trim()\n    };\n  });\n}\nasync function refresh() {\n  if (place !== \"news\" && place !== \"periodical\") return;\n  const f = cur(), mine = ++seq, key = \"xml:\" + f.url;\n  items = [];\n  open = null;\n  sel = 0;\n  status(\"讀取中…\");\n  render();\n  const p = encodeURIComponent(f.url);\n  const local = f.file && \"feeds/\" + f.file;\n  for (const u of [...local && parent.location.protocol.startsWith(\"http\") ? [local + \"?t=\" + Date.now()] : [], ...parent.location.protocol.startsWith(\"http\") ? [\"/proxy?url=\" + p] : [], f.url, \"https://api.allorigins.win/raw?url=\" + p, \"https://api.codetabs.com/v1/proxy?quest=\" + p, \"https://corsproxy.io/?url=\" + p]) {\n    try {\n      const xml = await get(u), list = await parse(xml);\n      if (mine !== seq) return;\n      items = list;\n      loaded = Date.now();\n      save(key, xml);\n      status(\"已更新\");\n      return render();\n    } catch {\n    }\n    if (mine !== seq) return;\n  }\n  let why = \"\";\n  if (local) {\n    try { await parse(await get(local + \"?t=\" + Date.now())) } catch (e) { why = \"網頁讀取：\" + e.message }\n    try { const st = JSON.parse(await get(\"feeds/status.json?t=\" + Date.now()))[f.file]; if (st) why = (st.ok ? why : \"抓取：\" + st.msg) } catch (e) {}\n  }\n  if (mine !== seq) return;\n  const old = load_(key);\n  if (old) {\n    const list = await parse(old);\n    if (mine !== seq) return;\n    items = list;\n    status(\"離線快取。\" + why.slice(0,80));\n  } else status(\"讀取失敗。\" + why.slice(0,120));\n  render();\n}\nfunction chunks(s, max) {\n  const out = [];\n  while (s.length > max) {\n    let i = Math.max(...[\"\\n\", \"。\", \". \", \" \"].map((x) => s.lastIndexOf(x, max - 1)));\n    i = i < max / 3 ? max : i + 1;\n    out.push(s.slice(0, i));\n    s = s.slice(i);\n  }\n  return out.concat(s);\n}\nasync function translate(text, from = cur().lang) {\n  if (from === lang) return text;\n  const to = lang, key = to + \"|\" + text;\n  if (tr[key]) return tr[key];\n  const zh = from.startsWith(\"zh\");\n  const engines = [\n    [zh ? 500 : 1200, async (t) => JSON.parse(await get(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${from}&tl=${to}&dt=t&q=${encodeURIComponent(t)}`))[0].map((x) => x[0]).join(\"\")],\n    [zh ? 150 : 450, async (t) => {\n      const j = JSON.parse(await get(`https://api.mymemory.translated.net/get?langpair=${from}|${to}&q=${encodeURIComponent(t)}`));\n      if (+j.responseStatus !== 200) throw 0;\n      return j.responseData.translatedText;\n    }]\n  ];\n  for (const [max, run] of engines) {\n    try {\n      let out = \"\";\n      for (const c of chunks(text, max)) out += await run(c) + (c.endsWith(\"\\n\") ? \"\\n\" : \"\");\n      tr[key] = out;\n      save(\"tr\", Object.fromEntries(Object.entries(tr).slice(-150)));\n      return out;\n    } catch {\n    }\n  }\n  status(\"翻譯失敗，顯示原文\");\n  return null;\n}\nconst step = () => $(\"view\").clientWidth + 36;\nconst pages = () => Math.max(1, Math.ceil(($(\"flow\").scrollWidth + 36) / step() - 0.05));\nfunction turn() {\n  page = Math.max(0, Math.min(page, pages() - 1));\n  $(\"flow\").style.transform = `translateX(${-page * step()}px)`;\n  $(\"pos\").textContent = open ? `${page + 1} / ${pages()} 頁` : vis.length ? `${sel + 1} / ${vis.length} 則` : \"\";\n}\n// 寬螢幕：清單 2～3 欄，內文雙欄；手機維持單欄\nconst listCols = () => { const w = $(\"view\").clientWidth; return w >= 1100 ? 3 : w >= 640 ? 2 : 1 };\nconst perPage = () => Math.max(1, Math.floor($(\"view\").clientHeight / (fs * 4.2))) * listCols();\nfunction render() {\n  const flow = $(\"flow\"), from = (open == null ? void 0 : open.lang) || cur().lang, need = from !== lang;\n  document.documentElement.style.setProperty(\"--lh\", lh);\n  document.documentElement.style.setProperty(\"--fs\", fs + \"px\");\n  const w = $(\"view\").clientWidth, cols = open && !open.pdf && w >= 900 ? 2 : 1;\n  flow.style.columnWidth = (w - 36 * (cols - 1)) / cols + \"px\";\n  flow.classList.toggle(\"list\", !open);\n  flow.style.gridTemplateColumns = \"repeat(\" + listCols() + \",minmax(0,1fr))\";\n  flow.style.transform = \"\";\n  flow.replaceChildren();\n  if (!open) {\n    page = 0;\n    vis = filter();\n    sel = Math.max(0, Math.min(sel, vis.length - 1));\n    if (!vis.length && (items.length || place === \"desk\" || inBook)) flow.append(h(\"p\", place === \"desk\" ? \"還沒有收藏。開啟文章後，到選單按「收藏/取消」。\" : \"沒有符合的文章\"));\n    const n = perPage(), start = Math.floor(sel / n) * n;\n    vis.slice(start, start + n).forEach((it2, k) => {\n      const i = start + k, b = h(\"button\"), t = h(\"span\", it2.title);\n      b.className = \"row\" + (i === sel ? \" sel\" : \"\") + (it2.act ? \" floor\" : \"\");\n      b.append(t, h(\"small\", it2.act ? it2.sub : `${read.has(it2.id) ? \"已讀\" : \"● 未讀\"}　${stars[it2.id] ? \"★　\" : \"\"}${it2.date}`));\n      b.onclick = () => {\n        sel = i;\n        show();\n      };\n      flow.append(b);\n      const src = it2.lang || cur().lang;\n      if (!it2.act && src !== lang) translate(it2.title.slice(0, 120), src).then((x) => {\n        if (x) t.textContent = x;\n      });\n    });\n    return turn();\n  }\n  const it = open, title = h(\"h2\", it.title), body = h(\"div\");\n  body.innerHTML = DOMPurify.sanitize(it.html || \"\", { ADD_ATTR: [\"target\"] });\n  if (!it.html) body.textContent = it.text;\n  flow.append(title, h(\"p\", it.date), body);\n  const a = h(\"a\", \"來源頁面\");\n  a.href = /^https?:/.test(it.link) ? it.link : \"#\";\n  a.target = \"_blank\";\n  a.rel = \"noopener\";\n  if (!it.book) flow.append(a);\n  hydrate(flow);\n  if (it.pdf) return drawPdf(it, flow);\n  flow.querySelectorAll(\"img\").forEach((i) => i.onload = i.onerror = () => {\n    restore();\n    turn();\n  });\n  restore();\n  turn();\n  if (need && !original) {\n    status(\"翻譯中…\");\n    Promise.all([translate(it.title, from), it.text ? translate(it.text, from) : \"\"]).then(([t, x]) => {\n      if (open !== it || original || !body.isConnected || x === null) return;\n      if (t) title.textContent = t;\n      const imgs = [...body.querySelectorAll(\"img\")];\n      body.replaceChildren(...x.split(\"\\n\").filter(Boolean).map((s) => h(\"p\", s)), ...imgs);\n      status(\"機器翻譯（按確認看原文）\");\n      restore();\n      turn();\n    });\n  }\n}\nfunction show() {\n  if (vis[sel] && vis[sel].act) return vis[sel].act();\n  open = vis[sel];\n  resume = pos[open.id] || 0;\n  page = 0;\n  original = false;\n  read.add(open.id);\n  save(\"read\", [...read].slice(-500)); if (open.book) save(\"last:\" + open.date, book.indexOf(open));\n  status(\"\");\n  render();\n}\nfunction move(d) {\n  if (open && turnChapter(d)) return;\n  if (open) {\n    page += d;\n    turn();\n    resume = page / pages();\n    pos[open.id] = resume;\n    return save(\"pos\", Object.fromEntries(Object.entries(pos).slice(-300)));\n  }\n  sel = Math.max(0, Math.min(sel + d, vis.length - 1));\n  render();\n}\n// ── 電子書閱讀（EPUB／TXT）──\nlet book = [], bookZip = null;\nconst readBuf = file => new Promise((ok,no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsArrayBuffer(file) });\nconst xmlDoc = t => new DOMParser().parseFromString(t, \"text/xml\");\nconst join = (base, rel) => decodeURIComponent(new URL(rel, \"http://x/\" + base).pathname.slice(1));\nfunction chapter(name, i, title, html, text){\n  return {book: true, id: \"book:\" + name + \":\" + i, title, html, text, date: name, link: \"\", lang};\n}\nasync function readEpub(buf, name){\n  bookZip = await JSZip.loadAsync(buf);\n  const txt = p => { const f = bookZip.file(p); if (!f) throw new Error(\"缺少 \" + p); return f.async(\"string\") };\n  const root = xmlDoc(await txt(\"META-INF/container.xml\")).getElementsByTagName(\"rootfile\")[0].getAttribute(\"full-path\");\n  const opf = xmlDoc(await txt(root)), all = n => Array.from(opf.getElementsByTagNameNS(\"*\", n));\n  const manifest = {};\n  all(\"item\").forEach(e => manifest[e.getAttribute(\"id\")] = e.getAttribute(\"href\"));\n  const out = [];\n  for (const ref of all(\"itemref\")) {\n    const href = manifest[ref.getAttribute(\"idref\")];\n    if (!href) continue;\n    const path = join(root, href), doc = new DOMParser().parseFromString(await txt(path), \"text/html\");\n    const box = h(\"div\");\n    box.innerHTML = DOMPurify.sanitize(doc.body.innerHTML, {FORBID_TAGS:[\"style\",\"form\",\"svg\"], FORBID_ATTR:[\"style\",\"class\",\"id\",\"width\",\"height\",\"srcset\"]});\n    const sources = Array.from(doc.querySelectorAll(\"image\")).map(e => e.getAttribute(\"xlink:href\") || e.getAttribute(\"href\"));\n    sources.forEach(x => { const i = h(\"img\"); i.setAttribute(\"src\", x); box.append(i) });\n    box.querySelectorAll(\"img\").forEach(i => {\n      const src = i.getAttribute(\"src\");\n      i.removeAttribute(\"src\");\n      if (src && !/^[a-z]+:/i.test(src)) i.setAttribute(\"data-zip\", join(path, src));\n    });\n    box.querySelectorAll(\"a[href]\").forEach(e => e.removeAttribute(\"href\"));\n    const c = box.cloneNode(true);\n    c.querySelectorAll(\"br,p,div,li,h1,h2,h3\").forEach(e => e.after(\"\\n\"));\n    const text = c.textContent.replace(/\\n\\s*\\n+/g,\"\\n\").trim();\n    if (!text && !box.querySelector(\"img\")) continue;\n    const head = box.querySelector(\"h1,h2,h3\");\n    const title = (head && head.textContent.trim()) || text.slice(0,30) || \"插圖\";\n    out.push(chapter(name, out.length, title, box.innerHTML, text));\n  }\n  return out;\n}\n// ── TXT 編碼偵測：BOM → UTF-8 → 以常用字／假名／韓文評分 Big5、GBK、Shift-JIS、EUC-KR ──\nlet encKey = \"auto\", lastTxt = null, encUsed = \"\";\nconst COMMON = \"的一是不了在人有我他這这中大來来上們们為为個个時时會会說说到要也你對对生能而子那得於于後后可以國国下地出就年道所與与\";\nfunction scoreText(t){\n  const n = Math.min(t.length, 20000);\n  let hits = 0, kana = 0, hangul = 0, bad = 0, cjk = 0;\n  for (let i = 0; i < n; i++) {\n    const c = t.charAt(i), code = t.charCodeAt(i);\n    if (code >= 0x3000) cjk++;\n    if (COMMON.indexOf(c) >= 0) hits++;\n    else if (code >= 0x3040 && code <= 0x30ff) kana++;\n    else if (code >= 0xac00 && code <= 0xd7af) hangul++;\n    else if (code === 0xfffd || (code >= 0xe000 && code <= 0xf8ff)) bad++;\n  }\n  // 假名或韓文要占大多數才算數，避免中文位元組被誤解成韓文字\n  return hits + (cjk && kana / cjk > 0.2 ? kana * 2 : 0) + (cjk && hangul / cjk > 0.6 ? hangul * 2 : 0) - bad * 20;\n}\nfunction decodeText(buf){\n  const b = new Uint8Array(buf);\n  const dec = (label, fatal) => new TextDecoder(label, {fatal: !!fatal}).decode(buf);\n  const use = label => { encUsed = label; return dec(label) };\n  if (encKey !== \"auto\") return use(encKey);\n  if (b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) return use(\"utf-8\");\n  if (b[0] === 0xFF && b[1] === 0xFE) return use(\"utf-16le\");\n  if (b[0] === 0xFE && b[1] === 0xFF) return use(\"utf-16be\");\n  try { const t = dec(\"utf-8\", true); encUsed = \"utf-8\"; return t } catch (e) {}\n  let zeros = 0;\n  const n = Math.min(b.length, 2000);\n  for (let i = 0; i < n; i++) if (!b[i]) zeros++;\n  if (zeros > n * 0.3) return use(b[1] === 0 ? \"utf-16le\" : \"utf-16be\");\n  let best = \"big5\", top = -Infinity, text = \"\";\n  [\"big5\", \"gb18030\", \"shift_jis\", \"euc-kr\"].forEach(label => {\n    try { const t = dec(label), sc = scoreText(t); if (sc > top) { top = sc; best = label; text = t } } catch (e) {}\n  });\n  encUsed = best;\n  return text || use(\"big5\");\n}\nfunction readTxt(buf, name){\n  lastTxt = {buf, name};\n  const text = decodeText(buf);\n  const parts = [];\n  let part = \"\";\n  text.split(/\\r?\\n/).forEach(line => {\n    const isHead = /^\\s*(第.{1,9}[章回卷節]|chapter\\s+\\w+)/i.test(line);\n    if (part.trim() && (isHead || part.length > 6000)) { parts.push(part); part = \"\" }\n    part += line + \"\\n\";\n  });\n  if (part.trim()) parts.push(part);\n  return parts.map((p,i) => {\n    const box = h(\"div\");\n    p.split(\"\\n\").filter(x => x.trim()).forEach(x => box.append(h(\"p\",x)));\n    return chapter(name, i, p.trim().split(\"\\n\")[0].slice(0,30), box.innerHTML, p.trim());\n  });\n}\nfunction hydrate(flow){\n  flow.querySelectorAll(\"img[data-zip]\").forEach(i => {\n    const p = i.getAttribute(\"data-zip\"), f = bookZip && bookZip.file(p);\n    if (!f) return;\n    const ext = p.split(\".\").pop().toLowerCase();\n    f.async(\"base64\").then(d => i.src = \"data:image/\" + (ext === \"jpg\" ? \"jpeg\" : ext === \"svg\" ? \"svg+xml\" : ext) + \";base64,\" + d);\n  });\n}\n// PDF：一頁一畫面；按「確認」切換圖像與文字模式\nasync function readPdf(buf, name){\n  if (!window.pdfjsLib) throw new Error(\"PDF 套件載入失敗\");\n  pdfjsLib.GlobalWorkerOptions.workerSrc = \"https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/legacy/build/pdf.worker.min.js\";\n  // isEvalSupported:false 用來避開舊版 pdf.js 執行惡意字型程式的漏洞（CVE-2024-4367）\n  const doc = await pdfjsLib.getDocument({data: new Uint8Array(buf.slice(0)), isEvalSupported: false, cMapUrl: \"https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/cmaps/\", cMapPacked: true, standardFontDataUrl: \"https://cdn.jsdelivr.net/npm/pdfjs-dist@2.16.105/standard_fonts/\"}).promise;\n  return Array.from({length: doc.numPages}, (_, i) => Object.assign(chapter(name, i, \"第 \" + (i+1) + \" 頁\", \"\", \"\"), {pdf: doc, num: i+1}));\n}\nlet drawing = 0;\nasync function drawPdf(it, flow){\n  const mine = ++drawing;\n  flow.replaceChildren(h(\"p\",\"頁面處理中…\")); turn();\n  try {\n    const pg = await it.pdf.getPage(it.num);\n    if (original) {\n      const tc = await pg.getTextContent();\n      if (mine !== drawing || open !== it) return;\n      it.text = tc.items.map(x => x.str + (x.hasEOL ? \"\\n\" : \"\")).join(\"\").trim();\n      flow.replaceChildren(h(\"p\", it.text || \"這一頁沒有可擷取的文字\"));\n      flow.firstChild.style.whiteSpace = \"pre-wrap\";\n    } else {\n      const base = pg.getViewport({scale: 1}), view = $(\"view\");\n      const scale = Math.min(view.clientWidth / base.width, view.clientHeight / base.height);\n      const dpr = Math.min(window.devicePixelRatio || 1, 2), vp = pg.getViewport({scale: scale * dpr});\n      const c = h(\"canvas\");\n      c.width = vp.width; c.height = vp.height; c.style.width = vp.width / dpr + \"px\";\n      await pg.render({canvasContext: c.getContext(\"2d\"), viewport: vp}).promise;\n      if (mine !== drawing || open !== it) return;\n      flow.replaceChildren(c);\n    }\n    page = 0; turn();\n  } catch (e) { status(\"PDF 頁面無法顯示：\" + e.message) }\n}\n// PPTX：擷取每張投影片的文字與圖片（不保留版面）\nasync function readPptx(buf, name){\n  bookZip = await JSZip.loadAsync(buf);\n  const load = async p => { const f = bookZip.file(p); if (!f) throw new Error(\"缺少 \" + p); return xmlDoc(await f.async(\"string\")) };\n  const tags = (d, n) => Array.from(d.getElementsByTagNameNS(\"*\", n));\n  const rels = async p => {\n    const map = {};\n    tags(await load(p.replace(/([^\\/]+)$/, \"_rels/$1.rels\")), \"Relationship\").forEach(r => map[r.getAttribute(\"Id\")] = join(p, r.getAttribute(\"Target\")));\n    return map;\n  };\n  const main = \"ppt/presentation.xml\", slides = await rels(main), out = [];\n  for (const id of tags(await load(main), \"sldId\")) {\n    const path = slides[id.getAttribute(\"r:id\")], doc = await load(path), links = await rels(path), box = h(\"div\");\n    const lines = tags(doc, \"p\").map(p => tags(p, \"t\").map(t => t.textContent).join(\"\")).filter(x => x.trim());\n    lines.forEach(x => box.append(h(\"p\", x)));\n    tags(doc, \"blip\").forEach(b => { const target = links[b.getAttribute(\"r:embed\")]; if (target) { const i = h(\"img\"); i.setAttribute(\"data-zip\", target); box.append(i) } });\n    const n = out.length + 1;\n    out.push(chapter(name, n-1, n + \". \" + (lines[0] || \"投影片\"), box.innerHTML, lines.join(\"\\n\")));\n  }\n  return out;\n}\n// 點畫面：左側上一頁、右側下一頁、中間隱藏或顯示功能列\nfunction setFull(on){ $(\"dev\").classList.toggle(\"full\", on); render() }\n$(\"view\").addEventListener(\"click\", e => {\n  if (!open || e.target.closest(\"a,button,input,select\")) return;\n  const r = $(\"view\").getBoundingClientRect(), x = (e.clientX - r.left) / r.width;\n  if (x < 0.33) move(-1); else if (x > 0.67) move(1); else setFull(!$(\"dev\").classList.contains(\"full\"));\n});\n$(\"back\").addEventListener(\"click\", () => { if ($(\"dev\").classList.contains(\"full\")) setFull(false) });\n// 用 IndexedDB 記住上次開啟的書\nfunction bookStore(value){\n  return new Promise(ok => {\n    if (!window.indexedDB) return ok();\n    const req = indexedDB.open(\"x4books\", 1);\n    req.onupgradeneeded = () => req.result.createObjectStore(\"b\");\n    req.onerror = () => ok();\n    req.onsuccess = () => {\n      const st = req.result.transaction(\"b\", value ? \"readwrite\" : \"readonly\").objectStore(\"b\");\n      const r = value ? st.put(value, \"last\") : st.get(\"last\");\n      r.onsuccess = () => ok(r.result); r.onerror = () => ok();\n    };\n  });\n}\nasync function openBook(buf, name){\n  const ext = name.split(\".\").pop().toLowerCase();\n  const list = ext === \"epub\" ? await readEpub(buf, name) : ext === \"pdf\" ? await readPdf(buf, name) : ext === \"pptx\" ? await readPptx(buf, name) : readTxt(buf, name);\n  if (!list.length) throw new Error(\"沒有可讀的內容\");\n  book = list; inBook = true; curBook = name; place = /\\.(pdf|pptx)$/i.test(name) ? \"docs\" : \"lit\"; open = null; sel = 0; $(\"q\").value = \"\"; $(\"mode\").value = \"all\"; setPlace();\n  const last = load_(\"last:\" + name, 0);\n  if (book[last]) sel = last;\n  render(); status(name + (/\\.txt$/i.test(name) ? \"（編碼：\" + encUsed + \"）\" : \"\"));\n}\n$(\"book\").onchange = async e => {\n  const file = e.target.files[0];\n  e.target.value = \"\";\n  if (!file) return;\n  status(\"開啟中…\");\n  try { const buf = await readBuf(file); await libPut(file.name, buf); await openBook(buf, file.name) }\n  catch (err) { status(\"無法開啟：\" + err.message) }\n};\n$(\"mode\").addEventListener(\"change\", async () => {\n  if ($(\"mode\").value !== \"book\" || book.length) return;\n  const saved = await bookStore();\n  if (saved) openBook(saved.buf, saved.name); else status(\"請按「開啟電子書」\");\n});\nfunction turnChapter(d){\n  if (!open.book) return false;\n  const edge = d > 0 ? page >= pages()-1 : page <= 0;\n  const next = vis[sel + d];\n  if (!edge || !next) return false;\n  sel += d; show();\n  if (d < 0) { resume = 0.999; restore(); turn() }\n  return true;\n}\n$(\"prev\").onclick = () => move(-1);\n$(\"next\").onclick = () => move(1);\n$(\"back\").onclick = () => {\n  if (open) { open = null; status(\"\"); return render() }\n  if (inBook) { const p = place; return go(p) }\n  if (place !== \"lobby\") go(\"lobby\");\n};\n$(\"ok\").onclick = () => {\n  if (open) {\n    original = !original;\n    page = 0;\n    status(original ? \"原文\" : \"\");\n    render();\n  } else if (vis[sel]) show();\n};\n$(\"toggle\").onclick = () => {\n  $(\"menu\").hidden = !$(\"menu\").hidden;\n  render();\n};\n$(\"lang\").onchange = () => {\n  lang = $(\"lang\").value;\n  save(\"lang\", lang);\n  render();\n};\nconst size = (d) => {\n  fs = Math.max(14, Math.min(28, fs + d));\n  save(\"fs\", fs);\n  page = 0;\n  render();\n};\n$(\"small\").onclick = () => size(-2);\n$(\"big\").onclick = () => size(2);\n$(\"inv\").onclick = () => save(\"inv\", document.body.classList.toggle(\"inv\"));\n$(\"reload\").onclick = refresh;\n$(\"feed\").onchange = () => { $(\"mode\").value = \"all\"; refresh() };\nfunction options() {\n  const room = place === \"periodical\" ? \"periodical\" : \"news\";\n  $(\"feed\").replaceChildren(...feeds.map((f, i) => [f, i]).filter(x => roomOf(x[0]) === room).map(x => new Option(x[0].name, x[1])));\n}\n$(\"add\").onclick = () => {\n  const url = prompt(\"RSS 網址（https）\");\n  if (!url || !/^https:\\/\\//.test(url)) return;\n  const l = prompt(\"內容語言代碼（例如 en、zh-TW、ja）\", \"en\") || \"en\";\n  feeds.push({ name: new URL(url).hostname, url, lang: l, room: place === \"periodical\" ? \"periodical\" : \"news\" });\n  save(\"feeds\", feeds);\n  options();\n  $(\"feed\").value = feeds.length - 1;\n  refresh();\n};\n$(\"star\").onclick = () => {\n  const it = open || vis[sel];\n  if (it && it.act) return status(\"這是館內指引，無法收藏\");\n  if (!it) return;\n  stars[it.id] ? delete stars[it.id] : stars[it.id] = { ...it, lang: it.lang || cur().lang };\n  save(\"stars\", stars);\n  status(stars[it.id] ? \"已收藏\" : \"已取消收藏\");\n  if (!open) render();\n};\n$(\"txt\").onclick = () => {\n  const list = open ? [open] : Object.values(stars);\n  if (!list.length) return status(\"請先收藏或開啟文章\");\n  const a = h(\"a\");\n  a.href = URL.createObjectURL(new Blob([list.map((i) => `${i.title}\n\n${i.text}\n\n${i.link}`).join(\"\\n\\n----\\n\\n\")], { type: \"text/plain;charset=utf-8\" }));\n  a.download = \"rss-x4.txt\";\n  a.click();\n  setTimeout(() => URL.revokeObjectURL(a.href), 1e3);\n};\n$(\"file\").onchange = async (e) => {\n  try {\n    const xml = await e.target.files[0].text(), list = await parse(xml);\n    seq++;\n    items = list;\n    open = null;\n    sel = 0;\n    save(\"xml:\" + cur().url, xml);\n    status(\"已匯入\");\n    render();\n  } catch {\n    status(\"無效的 RSS 檔\");\n  }\n};\naddEventListener(\"keydown\", (e) => {\n  const id = { ArrowLeft: \"prev\", ArrowUp: \"prev\", ArrowRight: \"next\", ArrowDown: \"next\", Escape: \"back\", Enter: \"ok\" }[e.key];\n  if (id && !e.target.closest(\"input,select,button,a\")) $(id).click();\n});\nlet x0 = 0;\n$(\"view\").ontouchstart = (e) => x0 = e.touches[0].clientX;\n$(\"view\").ontouchend = (e) => {\n  const d = e.changedTouches[0].clientX - x0;\n  if (Math.abs(d) > 50) {\n    if (open) move(d < 0 ? 1 : -1);\n    else move((d < 0 ? 1 : -1) * perPage());\n  }\n};\naddEventListener(\"resize\", render);\ndocument.addEventListener(\"visibilitychange\", () => {\n  if (!document.hidden && !open && Date.now() - loaded > 9e5) refresh();\n});\ndocument.body.classList.toggle(\"inv\", load_(\"inv\", false));\n$(\"q\").oninput = $(\"mode\").onchange = () => {\n  open = null;\n  sel = 0;\n  render();\n};\n$(\"allread\").onclick = () => {\n  items.forEach((i) => read.add(i.id));\n  save(\"read\", [...read].slice(-500));\n  open = null;\n  render();\n  status(\"已全部標為已讀\");\n};\n$(\"lh\").onclick = () => {\n  lh = lh >= 2 ? 1.4 : +(lh + 0.3).toFixed(1);\n  save(\"lh\", lh);\n  render();\n};\n// 字體：使用裝置內建字型，依序嘗試 iOS、Windows、Android 常見的中文字體\nconst FONTS = {\n  serif: '\"Noto Serif TC\",\"Songti TC\",\"PMingLiU\",\"MingLiU\",serif',\n  sans: '\"PingFang TC\",\"Heiti TC\",\"Microsoft JhengHei\",\"Noto Sans TC\",sans-serif',\n  kai: '\"Kaiti TC\",\"BiauKai\",\"DFKai-SB\",\"KaiTi\",serif',\n  round: '\"Yuanti TC\",\"Hiragino Maru Gothic ProN\",\"Microsoft JhengHei UI\",\"Noto Sans TC\",sans-serif',\n  mono: '\"Menlo\",\"Consolas\",\"Noto Sans Mono CJK TC\",monospace'\n};\nlet fontKey = load_(\"font\", \"serif\");\nif (!FONTS[fontKey]) fontKey = \"serif\";\nconst applyFont = () => document.documentElement.style.setProperty(\"--ff\", FONTS[fontKey]);\napplyFont();\n$(\"font\").value = fontKey;\n$(\"font\").onchange = () => { fontKey = $(\"font\").value; save(\"font\", fontKey); applyFont(); page = 0; render() };\n$(\"enc\").onchange = () => {\n  encKey = $(\"enc\").value;\n  if (lastTxt) openBook(lastTxt.buf, lastTxt.name).catch(e => status(\"無法開啟：\" + e.message));\n  else status(\"下次開啟文字檔時套用\");\n};\nconst reselect = (i) => {\n  save(\"feeds\", feeds);\n  options();\n  $(\"feed\").value = i;\n  refresh();\n};\n$(\"up\").onclick = () => {\n  const i = +$(\"feed\").value;\n  if (!i) return;\n  [feeds[i - 1], feeds[i]] = [feeds[i], feeds[i - 1]];\n  reselect(i - 1);\n};\n$(\"del\").onclick = () => {\n  if (feeds.length < 2 || !confirm(`刪除「${cur().name}」？`)) return;\n  feeds.splice(+$(\"feed\").value, 1);\n  reselect(0);\n};\nconst esc = (t) => String(t).replace(/[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]/g, \"\").replace(/[&<>\"]/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\" })[c]);\nfunction download(blob, name) {\n  const a = h(\"a\");\n  a.href = URL.createObjectURL(blob);\n  a.download = name;\n  a.click();\n  setTimeout(() => URL.revokeObjectURL(a.href), 1e3);\n}\n$(\"opmlout\").onclick = () => download(new Blob([`<?xml version=\"1.0\" encoding=\"UTF-8\"?><opml version=\"2.0\"><head><title>RSS<\/title><\/head><body>${feeds.map((f) => `<outline type=\"rss\" text=\"${esc(f.name)}\" xmlUrl=\"${esc(f.url)}\" language=\"${esc(f.lang)}\"/>`).join(\"\")}<\/body><\/opml>`]), \"feeds.opml\");\n$(\"opmlin\").onchange = async (e) => {\n  const d = new DOMParser().parseFromString(await e.target.files[0].text(), \"text/xml\");\n  let n = 0;\n  d.querySelectorAll(\"outline[xmlUrl]\").forEach((o) => {\n    const url = o.getAttribute(\"xmlUrl\");\n    if (!/^https:\\/\\//.test(url) || feeds.some((f) => f.url === url)) return;\n    feeds.push({ url, name: o.getAttribute(\"text\") || new URL(url).hostname, lang: o.getAttribute(\"language\") || \"en\" });\n    n++;\n  });\n  e.target.value = \"\";\n  save(\"feeds\", feeds);\n  const i = $(\"feed\").value;\n  options();\n  $(\"feed\").value = i;\n  status(`已匯入 ${n} 個來源`);\n};\n$(\"epub\").onclick = async () => {\n  const list = (open ? [open] : filter().filter(x => !x.act)).slice(0, 50);\n  if (!list.length) return status(\"沒有可匯出的文章\");\n  const zip = new JSZip(), xml = '<?xml version=\"1.0\" encoding=\"UTF-8\"?>';\n  zip.file(\"mimetype\", \"application/epub+zip\", { compression: \"STORE\" });\n  zip.file(\"META-INF/container.xml\", `${xml}<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"book.opf\" media-type=\"application/oebps-package+xml\"/><\/rootfiles><\/container>`);\n  list.forEach((it, i) => {\n    const title = tr[lang + \"|\" + it.title] || it.title, text = !original && tr[lang + \"|\" + it.text] || it.text;\n    zip.file(`c${i}.xhtml`, `${xml}<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>${esc(title)}<\/title><\/head><body><h2>${esc(title)}<\/h2>${text.split(\"\\n\").map((p) => `<p>${esc(p)}<\/p>`).join(\"\")}<p>${esc(it.link)}<\/p><\/body><\/html>`);\n  });\n  const id = \"rss-\" + Date.now(), name = `RSS ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}`;\n  zip.file(\"book.opf\", `${xml}<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">${id}<\/dc:identifier><dc:title>${name}<\/dc:title><dc:language>${lang}<\/dc:language><\/metadata><manifest><item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>${list.map((_, i) => `<item id=\"c${i}\" href=\"c${i}.xhtml\" media-type=\"application/xhtml+xml\"/>`).join(\"\")}<\/manifest><spine toc=\"ncx\">${list.map((_, i) => `<itemref idref=\"c${i}\"/>`).join(\"\")}<\/spine><\/package>`);\n  zip.file(\"toc.ncx\", `${xml}<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head><meta name=\"dtb:uid\" content=\"${id}\"/><\/head><docTitle><text>${name}<\/text><\/docTitle><navMap>${list.map((it, i) => `<navPoint id=\"n${i}\" playOrder=\"${i + 1}\"><navLabel><text>${esc(tr[lang + \"|\" + it.title] || it.title)}<\/text><\/navLabel><content src=\"c${i}.xhtml\"/><\/navPoint>`).join(\"\")}<\/navMap><\/ncx>`);\n  download(await zip.generateAsync({ type: \"blob\", mimeType: \"application/epub+zip\" }), \"rss-x4.epub\");\n};\n// ── 圖書館：樓層、閱覽室、書庫 ──\nlet place = \"lobby\", inBook = false, curBook = \"\", lib = [];\nconst roomOf = f => f.room === \"periodical\" ? \"periodical\" : \"news\";\nconst PLACES = {lobby: \"1F 大廳｜樓層導覽\", desk: \"1F 借閱櫃台\", news: \"2F 新聞閱覽室\", periodical: \"3F 期刊閱覽區\", lit: \"4F 文學書庫\", docs: \"5F 文件書庫\"};\nconst EXTERNAL = [\n  {name: \"維基文庫\", url: \"https://zh.wikisource.org/\", note: \"公版經典，免費閱讀\"},\n  {name: \"古騰堡計畫\", url: \"https://www.gutenberg.org/\", note: \"公版書，可下載 EPUB\"},\n  {name: \"POPO原創\", url: \"https://www.popo.tw/\", note: \"原創連載，部分需登入或付費\"},\n  {name: \"KadoKado\", url: \"https://www.kadokado.com.tw/\", note: \"原創連載，部分需登入或付費\"},\n  {name: \"鏡文學\", url: \"https://www.mirrorfiction.com/\", note: \"原創連載，部分需登入或付費\"}\n];\nfunction setPlace(){\n  $(\"where\").textContent = PLACES[place];\n  $(\"dev\").setAttribute(\"data-place\", place);\n  $(\"feed\").hidden = !(place === \"news\" || place === \"periodical\");\n  $(\"shelfdel\").hidden = !inBook;\n}\nconst row = (title, sub, act) => ({id: \"act:\" + title, title, text: \"\", date: \"\", sub, act});\nfunction lobbyRows(){\n  const names = r => feeds.filter(f => roomOf(f) === r).map(f => f.name).join(\"、\") || \"（尚無來源）\";\n  const n = c => lib.filter(b => b.cat === c).length;\n  return [\n    row(\"5F｜文件書庫\", \"PDF、簡報：已上架 \" + n(\"docs\") + \" 份\", () => go(\"docs\")),\n    row(\"4F｜文學書庫\", \"小說與文學：已上架 \" + n(\"lit\") + \" 本；另有公版與原創書單\", () => go(\"lit\")),\n    row(\"3F｜期刊閱覽區\", names(\"periodical\"), () => go(\"periodical\")),\n    row(\"2F｜新聞閱覽室\", names(\"news\"), () => go(\"news\")),\n    row(\"1F｜借閱櫃台\", \"我的收藏：\" + Object.keys(stars).length + \" 篇\", () => go(\"desk\"))\n  ];\n}\nfunction shelfRows(){\n  const lit = place === \"lit\";\n  const rows = [row(lit ? \"＋ 上架新書\" : \"＋ 上架文件\", lit ? \"從裝置選擇 EPUB 或 TXT 檔\" : \"從裝置選擇 PDF 或 PPTX 檔\", () => $(\"book\").click())];\n  lib.filter(b => b.cat === place).forEach(b => {\n    const last = load_(\"last:\" + b.name, 0);\n    rows.push(row(b.name.replace(/\\.[^.]+$/, \"\"), b.type.toUpperCase() + \"｜\" + (b.size / 1048576).toFixed(1) + \" MB｜\" + (last ? \"讀到第 \" + (last + 1) + \" 節\" : \"尚未開始\"), () => takeBook(b.name)));\n  });\n  if (lit) EXTERNAL.forEach(x => rows.push(row(\"外部書庫｜\" + x.name, x.note, () => window.open(x.url, \"_blank\"))));\n  return rows;\n}\nasync function go(p){\n  place = p; inBook = false; book = []; open = null; sel = 0;\n  $(\"q\").value = \"\"; $(\"mode\").value = \"all\"; $(\"dev\").classList.remove(\"full\");\n  status(\"\"); setPlace(); options();\n  if (p === \"lit\" || p === \"docs\" || p === \"lobby\") await loadLib();\n  if (p === \"news\" || p === \"periodical\") {\n    if ($(\"feed\").options.length) return refresh();\n    items = []; status(\"這個區域還沒有來源\");\n  }\n  render();\n}\n// 館藏存放在 IndexedDB：meta 放書目，files 放檔案內容\nconst idb = () => new Promise((ok, no) => {\n  if (!window.indexedDB) return no(new Error(\"此瀏覽器不支援館藏儲存\"));\n  const r = indexedDB.open(\"x4lib\", 1);\n  r.onupgradeneeded = () => { r.result.createObjectStore(\"meta\", {keyPath: \"name\"}); r.result.createObjectStore(\"files\") };\n  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);\n});\nconst reqp = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error) });\nasync function loadLib(){\n  try { lib = await reqp((await idb()).transaction(\"meta\").objectStore(\"meta\").getAll()) } catch (e) { lib = [] }\n}\nasync function libPut(name, buf){\n  const type = name.split(\".\").pop().toLowerCase();\n  const meta = {name, type, cat: type === \"pdf\" || type === \"pptx\" ? \"docs\" : \"lit\", size: buf.byteLength, added: Date.now()};\n  try {\n    const tx = (await idb()).transaction([\"meta\", \"files\"], \"readwrite\");\n    tx.objectStore(\"meta\").put(meta); tx.objectStore(\"files\").put(buf, name);\n    await new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = () => no(tx.error) });\n    await loadLib();\n  } catch (e) { status(\"已開啟，但無法存入館藏：\" + e.message) }\n}\nasync function takeBook(name){\n  status(\"取書中…\");\n  try {\n    const buf = await reqp((await idb()).transaction(\"files\").objectStore(\"files\").get(name));\n    if (!buf) throw new Error(\"館藏遺失\");\n    await openBook(buf, name);\n  } catch (e) { status(\"無法取書：\" + e.message) }\n}\n$(\"shelfdel\").onclick = async () => {\n  if (!inBook || !confirm(\"從館藏下架「\" + curBook + \"」？\")) return;\n  try {\n    const tx = (await idb()).transaction([\"meta\", \"files\"], \"readwrite\");\n    tx.objectStore(\"meta\").delete(curBook); tx.objectStore(\"files\").delete(curBook);\n    await new Promise(ok => { tx.oncomplete = ok; tx.onerror = ok });\n  } catch (e) {}\n  await go(place); status(\"已下架\");\n};\n$(\"floors\").onclick = () => go(\"lobby\");\n(async () => {\n  try {\n    for (const f of JSON.parse(await get(\"feeds.json?t=\" + Date.now()))) {\n      const mine = feeds.find((x) => x.url === f.url);\n      mine ? Object.assign(mine, f) : feeds.push(f);\n    }\n    save(\"feeds\", feeds);\n  } catch {\n  }\n  $(\"lang\").value = lang;\n  await loadLib();\n  go(\"news\");\n})();\n<\/script>\n<\/body>\n<\/html>\n";
+};
+const closeReader=()=>{$('rbox').hidden=true;document.body.style.overflow=''};
+$('rclose').onclick=closeReader;
+$('take').onclick=()=>{
+  const flow=$('rframe').contentDocument?.getElementById('flow');
+  const t=flow?.innerText.trim();
+  if(!t)return alert('目前沒有可帶入的文字，請先開啟一篇文章或一本書');
+  closeReader();window.loadArticle(t);
+};
+let feeds=[{name:'Trump’s Truth',url:'https://www.trumpstruth.org/feed'},{name:'苦勞網',url:'https://www.coolloud.org.tw/rss.xml'}],news=[];
+try{feeds=JSON.parse(localStorage.getItem('feeds'))||feeds}catch(e){}
+const listFeeds=()=>$('src').replaceChildren(...feeds.map((f,i)=>new Option(f.name,i)));
+function showText(t){
+  use('rss');pages=paginate(t);page=0;key='epd-rss';
+  $('pg').value=1;$('tot').textContent=`頁，共 ${pages.length} 頁`;draw();
+}
+function parseFeed(xml){
+  const doc=new DOMParser().parseFromString(xml,'application/xml');
+  const list=[...doc.querySelectorAll('item,entry')].slice(0,30).map(it=>{
+    const get=n=>it.getElementsByTagName(n)[0]?.textContent||'';
+    const h=new DOMParser().parseFromString(get('content:encoded')||get('description')||get('content')||get('summary'),'text/html');
+    h.querySelectorAll('script,style').forEach(e=>e.remove());
+    h.querySelectorAll('p,br,li,div').forEach(e=>e.after('\n'));
+    return{title:get('title').trim()||'（無標題）',text:h.body.textContent.trim()};
+  });
+  if(!list.length)throw Error('沒有文章');
+  return list;
+}
+function setNews(list){
+  news=list;
+  $('art').replaceChildren(new Option('頭條清單',-1),...list.map((a,i)=>new Option(a.title.slice(0,40),i)));
+  $('art').onchange();
+  $('st').textContent=`已讀取 ${list.length} 則`;
+}
+$('art').onchange=()=>{
+  const i=+$('art').value;
+  if(news.length)showText(i<0?news.map((a,n)=>`${n+1}. ${a.title}`).join('\n'):news[i].title+'\n'+news[i].text);
+};
+$('fetch').onclick=async()=>{
+  const f=feeds[$('src').value],q=encodeURIComponent(f.url);
+  $('st').textContent='讀取新聞中';
+  for(const u of[f.url,'https://api.allorigins.win/raw?url='+q,'https://api.codetabs.com/v1/proxy?quest='+q,'https://corsproxy.io/?url='+q]){
+    try{
+      const c=new AbortController(),timer=setTimeout(()=>c.abort(),12000);
+      const r=await fetch(u,{signal:c.signal});
+      const xml=await r.text();clearTimeout(timer);
+      if(r.ok)return setNews(parseFeed(xml));
+    }catch(e){}
+  }
+  $('st').textContent='讀取失敗，請改用匯入 RSS 檔';
+};
+$('xml').onchange=async e=>{
+  if(!e.target.files[0])return;
+  try{setNews(parseFeed(await e.target.files[0].text()))}
+  catch(err){$('st').textContent='這個檔案不是可讀取的 RSS'}
+};
+$('src').onchange=()=>{news=[];$('art').replaceChildren();showText('請按「讀取新聞」')};
+$('addsrc').onclick=()=>{
+  const url=prompt('RSS 網址（https）');
+  if(!url)return;
+  try{feeds.push({name:new URL(url).hostname,url,lang:'zh-TW'})}catch(e){return alert('網址格式不正確')}
+  try{localStorage.setItem('feeds',JSON.stringify(feeds))}catch(e){}
+  listFeeds();$('src').value=feeds.length-1;$('src').onchange();
+};
+window.loadArticle=t=>{
+  use('book');pages=paginate(t);page=0;key='epd-article';
+  $('type').value='book';$('pg').value=1;$('tot').textContent=`頁，共 ${pages.length} 頁`;draw();
+};
+listFeeds();
+$('type').value='rss';
+draw();
+</script>
+</body>
+</html>
